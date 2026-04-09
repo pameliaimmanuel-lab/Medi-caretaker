@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CareTrack – Patient Adherence Monitoring</title>
+
+  <!-- Firebase -->
+  <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js"></script>
+
+  <!-- Chart.js -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+  <style>
+    body { font-family: 'Segoe UI'; margin:0; background:#f4f8fb; }
+    .container { padding:20px; }
+    .card { background:white; padding:15px; border-radius:16px; box-shadow:0 4px 12px rgba(0,0,0,0.08); margin-bottom:15px; }
+    button { background:#4CAFEE; color:white; border:none; padding:10px 14px; border-radius:10px; cursor:pointer; }
+    input, select { padding:10px; margin:6px 0; width:100%; border-radius:8px; border:1px solid #ccc; }
+    .hidden { display:none; }
+    nav { position:fixed; bottom:0; width:100%; background:white; display:flex; justify-content:space-around; padding:10px; }
+    h2 { color:#333; }
+    .progress { height:10px; background:#ddd; border-radius:10px; overflow:hidden; }
+    .progress-bar { height:10px; background:#4CAFEE; }
+  </style>
+</head>
+<body>
+
+<!-- LOGIN -->
+<div id="loginPage" class="container">
+  <div class="card">
+    <h2>CareTrack Login</h2>
+    <input id="email" placeholder="Email" />
+    <input id="password" type="password" placeholder="Password" />
+    <select id="role">
+      <option value="patient">Patient</option>
+      <option value="doctor">Doctor</option>
+    </select>
+    <button onclick="login()">Login</button>
+    <button onclick="signup()">Signup</button>
+  </div>
+</div>
+
+<!-- PATIENT DASHBOARD -->
+<div id="dashboard" class="container hidden">
+  <h2>Patient Dashboard</h2>
+
+  <div id="medList"></div>
+
+  <div class="card">
+    <h3>Adherence</h3>
+    <div class="progress"><div id="progressBar" class="progress-bar"></div></div>
+    <p id="adherence"></p>
+    <canvas id="chart"></canvas>
+  </div>
+
+  <div class="card">
+    <h3>Reminders</h3>
+    <div id="reminders"></div>
+  </div>
+
+  <div class="card">
+    <h3>AI Intervention</h3>
+    <p id="aiMsg"></p>
+    <button onclick="generateAI()">Generate Advice</button>
+  </div>
+</div>
+
+<!-- ADD MED -->
+<div id="addMed" class="container hidden">
+  <div class="card">
+    <h2>Add Medication</h2>
+    <input id="medName" placeholder="Medicine Name" />
+    <input id="medTime" type="time" />
+    <select id="frequency">
+      <option>Daily</option>
+      <option>Twice a day</option>
+    </select>
+    <button onclick="addMedication()">Save</button>
+  </div>
+</div>
+
+<!-- DOCTOR DASHBOARD -->
+<div id="doctorDash" class="container hidden">
+  <h2>Doctor Dashboard</h2>
+  <div id="patients"></div>
+</div>
+
+<nav>
+  <button onclick="showPage('dashboard')">Home</button>
+  <button onclick="showPage('addMed')">Add</button>
+  <button onclick="showPage('doctorDash')">Doctor</button>
+</nav>
+
+<script>
+const firebaseConfig = {
+  apiKey: "YOUR_API_KEY",
+  authDomain: "YOUR_DOMAIN",
+  projectId: "YOUR_PROJECT_ID",
+};
+
+firebase.initializeApp(firebaseConfig);
+const auth = firebase.auth();
+const db = firebase.firestore();
+
+function signup(){
+  auth.createUserWithEmailAndPassword(email.value, password.value)
+  .then(user=>{
+    db.collection('users').doc(user.user.uid).set({role:role.value});
+    alert('Signed up');
+  });
+}
+
+function login(){
+  auth.signInWithEmailAndPassword(email.value, password.value)
+  .then(async user=>{
+    const doc = await db.collection('users').doc(user.user.uid).get();
+    loginPage.classList.add('hidden');
+
+    if(doc.data().role==='doctor'){
+      doctorDash.classList.remove('hidden');
+      loadPatients();
+    } else {
+      dashboard.classList.remove('hidden');
+      loadMeds();
+    }
+  });
+}
+
+function addMedication(){
+  const user = auth.currentUser;
+  db.collection('medications').add({
+    userId:user.uid,
+    name:medName.value,
+    time:medTime.value,
+    frequency:frequency.value
+  }).then(()=>alert('Added'));
+}
+
+async function loadMeds(){
+  const user = auth.currentUser;
+  let taken=0, total=0;
+  medList.innerHTML='';
+
+  const meds = await db.collection('medications').where('userId','==',user.uid).get();
+
+  meds.forEach(doc=>{
+    let m = doc.data();
+    total++;
+    medList.innerHTML += `
+      <div class='card'>
+        <b>${m.name}</b> - ${m.time}
+        <button onclick="markTaken('${doc.id}')">Taken</button>
+      </div>`;
+  });
+
+  const logs = await db.collection('logs').where('userId','==',user.uid).get();
+  logs.forEach(l=>{ if(l.data().status==='taken') taken++; });
+
+  let percent = total?Math.round((taken/total)*100):0;
+  adherence.innerText = percent + "%";
+  progressBar.style.width = percent + "%";
+
+  new Chart(document.getElementById('chart'), {
+    type:'doughnut',
+    data:{ datasets:[{ data:[percent,100-percent] }] }
+  });
+
+  loadReminders();
+}
+
+function loadReminders(){
+  reminders.innerHTML = "Take your medicines on time!";
+}
+
+function markTaken(id){
+  const user = auth.currentUser;
+  db.collection('logs').add({
+    userId:user.uid,
+    medId:id,
+    status:'taken',
+    timestamp:Date.now()
+  });
+  alert('Marked as taken');
+  loadMeds();
+}
+
+async function generateAI(){
+  aiMsg.innerText = "You missed doses. Try setting reminders after meals.";
+}
+
+async function loadPatients(){
+  patients.innerHTML='';
+  const users = await db.collection('users').get();
+
+  for(const u of users.docs){
+    if(u.data().role==='patient'){
+      let logs = await db.collection('logs').where('userId','==',u.id).get();
+      let total = logs.size;
+      let taken = 0;
+      logs.forEach(l=>{ if(l.data().status==='taken') taken++; });
+
+      let percent = total?Math.round((taken/total)*100):0;
+      let risk = percent>80?"Low":percent>50?"Medium":"High";
+
+      patients.innerHTML += `
+        <div class='card'>
+          Patient: ${u.id}<br>
+          Adherence: ${percent}%<br>
+          Risk: ${risk}
+        </div>`;
+    }
+  }
+}
+
+function showPage(p){
+  dashboard.classList.add('hidden');
+  addMed.classList.add('hidden');
+  doctorDash.classList.add('hidden');
+  document.getElementById(p).classList.remove('hidden');
+}
+</script>
+
+</body>
+</html>
